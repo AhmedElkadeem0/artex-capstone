@@ -592,6 +592,27 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 		defer s.engine.decInflight(t.ID)
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
 			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			// A scope/egress denial here is why a task looks "stuck" right after
+			// creation (the pre-scan fingerprint is blocked and nothing else
+			// explains it). Surface it to the operator with the fix instead of
+			// leaving the reason only in the proxy log.
+			if fingerprintEgressBlocked(err) {
+				s.engine.emitActivity(t, db.Activity{
+					Worker:  "system",
+					Kind:    "text",
+					IsError: true,
+					Summary: fmt.Sprintf("Target %s is unreachable: blocked by the task's egress scope. Approve the target host (or the lab network CIDR) in Task Scope — the scan cannot reach it until then. Target-gate approval alone does not widen worker egress.", urlStr),
+					Detail:  err.Error(),
+				})
+			}
 		}
 	}()
+}
+
+// fingerprintEgressBlocked reports whether a fingerprint error is an egress/scope
+// denial (target not in scope, lab lockdown, management network) rather than an
+// ordinary network/HTTP error. Matched on the shared "egress denied" text because
+// the denial can reach here as a wrapped string from the sandbox egress policy.
+func fingerprintEgressBlocked(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "egress denied")
 }
