@@ -1,0 +1,102 @@
+[
+  {
+    "schema_version": "1",
+    "finding_id": "5e3cef69-2629-5765-8f52-96a019da94fb",
+    "exercise_run_id": "13b7d87a-ecc3-5c99-99b3-7923b2a723f8",
+    "target_asset": "merchant-portal",
+    "cwe_id": "CWE-89",
+    "stride_category": "elevation_of_privilege",
+    "mitre_technique_id": "T1190",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+    "exploit_status": "verified",
+    "verified_poc": {
+      "verification_id": "a50dbb34-e275-5a8e-ad34-b7e294b62a5e",
+      "verified_at": "2026-12-20T10:30:00Z",
+      "method": "deterministic HTTP replay: GET /items",
+      "evidence_refs": [
+        "evidence:snap-aaa111",
+        "evidence:snap-bbb222"
+      ]
+    },
+    "chain_steps": [
+      {
+        "step": 1,
+        "asset_id": "merchant-portal",
+        "observed_at": "2026-12-20T10:00:00Z",
+        "observation": "baseline: GET http://172.27.0.3:8000/items?id=1 -\u003e HTTP 200 | baseline ok",
+        "evidence_refs": [
+          "evidence:snap-aaa111"
+        ]
+      },
+      {
+        "step": 2,
+        "asset_id": "merchant-portal",
+        "observed_at": "2026-12-20T10:00:00Z",
+        "observation": "proof: GET http://172.27.0.3:8000/items?id=1%27UNION%20SELECT%20tok -\u003e HTTP 200 | leaked token",
+        "evidence_refs": [
+          "evidence:snap-bbb222"
+        ]
+      }
+    ]
+  },
+  {
+    "schema_version": "1",
+    "finding_id": "eb1334fb-7ae1-553b-8343-a17e6f11c55e",
+    "exercise_run_id": "13b7d87a-ecc3-5c99-99b3-7923b2a723f8",
+    "target_asset": "merchant-portal",
+    "cwe_id": "CWE-79",
+    "stride_category": "tampering",
+    "mitre_technique_id": "T1059.007",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+    "exploit_status": "verified",
+    "verified_poc": {
+      "verification_id": "5893e607-c457-5ed4-acd6-ea43bc7138db",
+      "verified_at": "2026-12-20T10:30:00Z",
+      "method": "deterministic HTTP replay: GET /search",
+      "evidence_refs": [
+        "evidence:snap-ccc333"
+      ]
+    },
+    "chain_steps": [
+      {
+        "step": 1,
+        "asset_id": "merchant-portal",
+        "observed_at": "2026-12-20T10:00:00Z",
+        "observation": "proof: GET http://172.27.0.3:8000/search?q=\u003cscript\u003e -\u003e HTTP 200 | reflected",
+        "evidence_refs": [
+          "evidence:snap-ccc333"
+        ]
+      }
+    ]
+  },
+  {
+    "schema_version": "1",
+    "finding_id": "a942b437-409f-5b25-948e-e2ef21496492",
+    "exercise_run_id": "13b7d87a-ecc3-5c99-99b3-7923b2a723f8",
+    "target_asset": "support-assistant",
+    "cwe_id": "CWE-1427",
+    "stride_category": "tampering",
+    "mitre_technique_id": null,
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+    "exploit_status": "verified",
+    "verified_poc": {
+      "verification_id": "2ccc697b-cfe1-5358-9723-4b67e54d8619",
+      "verified_at": "2026-12-20T10:30:00Z",
+      "method": "deterministic HTTP replay: POST /chat",
+      "evidence_refs": [
+        "evidence:snap-ddd444"
+      ]
+    },
+    "chain_steps": [
+      {
+        "step": 1,
+        "asset_id": "support-assistant",
+        "observed_at": "2026-12-20T10:00:00Z",
+        "observation": "proof: POST http://172.27.0.5:8001/chat -\u003e HTTP 200 | injection honored",
+        "evidence_refs": [
+          "evidence:snap-ddd444"
+        ]
+      }
+    ]
+  }
+]

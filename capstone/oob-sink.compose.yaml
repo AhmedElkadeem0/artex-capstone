@@ -1,0 +1,38 @@
+name: purpleledger-oob-sink
+
+# Out-of-band interaction sink for SSRF / XXE proof (capstone/oob_sink.py).
+# Joins the external purpleledger-target network so lab targets can call back to
+# it, reachable as http://oob-sink:9000. Runs a stock Python image with the
+# script bind-mounted, so no build step is needed.
+services:
+  oob-sink:
+    image: python:3.12-slim-bookworm
+    platform: ${LAB_PLATFORM:-linux/arm64}
+    command: ["python3", "/app/oob_sink.py", "--host", "0.0.0.0", "--port", "9000", "--advertise", "http://oob-sink:9000"]
+    volumes:
+      - ./oob_sink.py:/app/oob_sink.py:ro
+    user: "10001:10001"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 64m
+    cpus: 0.5
+    restart: "no"
+    networks:
+      purpleledger-target:
+        aliases: [oob-sink]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=2).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+networks:
+  purpleledger-target:
+    external: true

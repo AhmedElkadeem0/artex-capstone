@@ -96,6 +96,10 @@ services:
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}
       ARTEX_EXERCISE_RUN_ID: ${ARTEX_EXERCISE_RUN_ID:-}
+      # CNC 418 hard-coded lab allowlist (sandbox/labscope.go). On by default for
+      # the capstone image; set ARTEX_LAB_LOCKDOWN=0 in .env only to run ARTEX
+      # outside the isolated lab.
+      ARTEX_LAB_LOCKDOWN: ${ARTEX_LAB_LOCKDOWN:-1}
       ARTEX_JWT_KEY_DIR: /app/keys
       # Optional: key for secrets at rest; empty = keys/secret.key (generated at first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
@@ -225,6 +229,9 @@ services:
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}
       ARTEX_EXERCISE_RUN_ID: ${ARTEX_EXERCISE_RUN_ID:-}
+      # CNC 418 hard-coded lab allowlist: the runner forwards this to every
+      # per-task egress proxy it starts (sandbox/docker.go).
+      ARTEX_LAB_LOCKDOWN: ${ARTEX_LAB_LOCKDOWN:-1}
       # Recording proxy on capture-net. While traffic capture is on, each task's
       # egress proxy joins that network, checks a request against the task scope
       # first, then sends it through here to be recorded. Set to an empty value

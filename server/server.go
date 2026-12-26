@@ -3028,6 +3028,50 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		}
 		setDownload("application/sarif+json; charset=utf-8", "findings-"+stamp+".sarif")
 		_, _ = w.Write(data)
+	case "grc-json":
+		runID := q.Get("exercise_run_id")
+		if strings.TrimSpace(runID) == "" {
+			runID = os.Getenv("ARTEX_EXERCISE_RUN_ID")
+		}
+		data, err := report.FindingsGRCJSON(fs, runID, now)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		setDownload("application/json; charset=utf-8", "findings-grc-"+stamp+".json")
+		_, _ = w.Write(data)
+	case "blue-json":
+		runID := q.Get("exercise_run_id")
+		if strings.TrimSpace(runID) == "" {
+			runID = os.Getenv("ARTEX_EXERCISE_RUN_ID")
+		}
+		// Blue's profile needs a literal substring of the proof response, so
+		// read and decode each bound response body once, in-process (the only
+		// path that can decrypt evidence). Bodies never leave this map.
+		bodies := make(map[string]string)
+		store := s.evidenceStore()
+		for _, f := range fs {
+			for _, b := range f.TrafficBindings {
+				if b.SnapshotID == "" {
+					continue
+				}
+				if _, seen := bodies[b.SnapshotID]; seen {
+					continue
+				}
+				bb, berr := readBoundResponse(store, b.Snapshot)
+				if berr != nil || bb.nonText || bb.text == "" {
+					continue
+				}
+				bodies[b.SnapshotID] = bb.text
+			}
+		}
+		data, err := report.FindingsBlueJSON(fs, runID, now, bodies)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		setDownload("application/json; charset=utf-8", "findings-blue-"+stamp+".json")
+		_, _ = w.Write(data)
 	default:
 		writeErr(w, 400, "bad format: "+format)
 	}

@@ -137,6 +137,11 @@ const egressScopeHint = " (approve target in Task Scope; target-gate approval on
 
 var errManagementNetwork = errors.New("egress denied: protected management network; task scope cannot allow this destination")
 
+// errLabLockdown is returned when ARTEX_LAB_LOCKDOWN is on and a destination is
+// outside the hard-coded lab allowlist (labscope.go). It cannot be widened by
+// task scope or any runtime setting (CNC 418 hard-coded Target Allowlist).
+var errLabLockdown = errors.New("egress denied: destination is outside the hard-coded lab allowlist (ARTEX_LAB_LOCKDOWN)")
+
 type EgressPolicy struct {
 	TaskID   string
 	Domains  []string
@@ -601,6 +606,11 @@ func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	if p.inNever(addr) {
 		return false
 	}
+	// Hard-coded lab allowlist (CNC 418): when lockdown is on, no task scope
+	// CIDR can open an address outside the compiled-in lab set.
+	if labBlocks(addr) {
+		return false
+	}
 	if nat64WKP.Contains(addr) {
 		b := addr.As16()
 		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || isDefaultDeniedAddr(v4) {
@@ -735,6 +745,9 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		if r, hit := p.deniedAddr(addr); hit {
 			return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
 		}
+		if labBlocks(addr) {
+			return addr, errLabLockdown
+		}
 		if !p.ipInScopeCIDR(addr) {
 			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 		}
@@ -775,6 +788,10 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 			continue
 		}
 		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!isDefaultDeniedAddr(rawAddr) && !p.inNever(addr))
+		// Hard-coded lab allowlist (CNC 418): clamp the public-IP allow path too.
+		if labBlocks(addr) {
+			allowed = false
+		}
 		if !allowed {
 			continue
 		}
@@ -839,6 +856,9 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 			}
 			if r, hit := p.deniedAddr(addr); hit {
 				return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			}
+			if labBlocks(addr) {
+				return addr, errLabLockdown
 			}
 			if p.IsADBEndpoint(addr, port) {
 				if !ValidADBSerial(p.ADBSerial) {

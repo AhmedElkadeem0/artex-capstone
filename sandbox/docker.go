@@ -1506,6 +1506,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if runID := strings.TrimSpace(os.Getenv(EnvExerciseRunID)); runID != "" {
 			proxyEnv = append(proxyEnv, EnvExerciseRunID+"="+runID)
 		}
+		// CNC 418 hard-coded lab allowlist: forward the lockdown flag so every
+		// per-task egress proxy enforces it (labscope.go).
+		if lockdown := strings.TrimSpace(os.Getenv(EnvLabLockdown)); lockdown != "" {
+			proxyEnv = append(proxyEnv, EnvLabLockdown+"="+lockdown)
+		}
 		if tc.capture {
 			proxyEnv = append(proxyEnv,
 				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,

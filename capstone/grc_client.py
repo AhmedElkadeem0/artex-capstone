@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -34,6 +35,9 @@ REQUIRED_ASSET_FIELDS = (
     "applicable_standards",
 )
 
+# Word tiers are the team's early mock vocabulary; the live GRC platform
+# (asset-profiles.v2) publishes criticality_tier as an integer 1-4, where 1 is
+# the most critical. tier_rank() accepts either so the bridge talks to both.
 CRITICALITY_RANK = {
     "critical": 0,
     "high": 1,
@@ -43,16 +47,28 @@ CRITICALITY_RANK = {
 }
 
 
+def tier_rank(value: Any) -> int:
+    """Return a sort rank (lower = higher priority) for a word or integer tier."""
+    if isinstance(value, bool):  # guard: bool is an int subclass
+        raise ValueError(f"invalid criticality_tier: {value!r}")
+    if isinstance(value, int):
+        if 1 <= value <= 4:
+            return value
+        raise ValueError(f"criticality_tier out of range 1-4: {value!r}")
+    text = str(value).strip().lower()
+    if text.isdigit() and 1 <= int(text) <= 4:
+        return int(text)
+    if text in CRITICALITY_RANK:
+        return CRITICALITY_RANK[text]
+    raise ValueError(f"unknown criticality_tier: {value!r}")
+
+
 def validate_asset_profile(asset: dict[str, Any]) -> None:
     """Ensure a single GRC asset profile carries every required field and valid types."""
     for field in REQUIRED_ASSET_FIELDS:
         if field not in asset:
             raise ValueError(f"Asset profile {asset.get('asset_id', '?')} missing field: {field}")
-    tier = str(asset["criticality_tier"]).strip().lower()
-    if tier not in CRITICALITY_RANK:
-        raise ValueError(
-            f"Asset {asset['asset_id']} has unknown criticality_tier: {asset['criticality_tier']!r}"
-        )
+    tier_rank(asset["criticality_tier"])  # raises on an unknown/out-of-range tier
     if not isinstance(asset["mtd_minutes"], (int, float)) or asset["mtd_minutes"] <= 0:
         raise ValueError(f"Asset {asset['asset_id']} mtd_minutes must be > 0")
     if not isinstance(asset["rpo_minutes"], (int, float)) or asset["rpo_minutes"] < 0:
@@ -61,16 +77,54 @@ def validate_asset_profile(asset: dict[str, Any]) -> None:
         raise ValueError(f"Asset {asset['asset_id']} applicable_standards must be a list")
 
 
+# Classification/identity fields every finding must carry, in either the early
+# bundle shape or the live finding.v1.json shape.
+BASE_FINDING_FIELDS = (
+    "finding_id",
+    "exercise_run_id",
+    "target_asset",
+    "cwe_id",
+    "stride_category",
+    "mitre_technique_id",
+    "cvss_vector",
+    "exploit_status",
+)
+
+
 def validate_finding_payload(finding: dict[str, Any]) -> None:
-    """Validate mandatory CNC 418 finding fields before sending to GRC/Blue."""
-    for field in REQUIRED_FINDING_FIELDS:
+    """Validate a finding before sending to GRC, accepting both the early bundle
+    shape (``chain.steps``) and the live finding.v1.json shape (``chain_steps``)."""
+    for field in BASE_FINDING_FIELDS:
         if field not in finding:
             raise ValueError(
                 f"Finding {finding.get('finding_id', '?')} missing required field: {field}"
             )
     validate_exercise_run_id(str(finding["exercise_run_id"]))
-    if not isinstance(finding["chain"], dict) or not isinstance(finding["chain"].get("steps"), list):
-        raise ValueError(f"Finding {finding['finding_id']} chain.steps must be a list")
+    # Proof must be present in one of the two accepted shapes.
+    has_v1_chain = isinstance(finding.get("chain_steps"), list) and finding["chain_steps"]
+    has_bundle_chain = isinstance(finding.get("chain"), dict) and isinstance(
+        finding["chain"].get("steps"), list
+    )
+    if not (has_v1_chain or has_bundle_chain or isinstance(finding.get("verified_poc"), dict)):
+        raise ValueError(
+            f"Finding {finding['finding_id']} needs verified_poc or chain_steps/chain.steps"
+        )
+
+
+def _normalize_findings(bundle: Any) -> tuple[str, list[dict[str, Any]]]:
+    """Return (exercise_run_id, findings) from either a bundle object with a
+    ``findings`` array or a plain array of finding.v1.json objects."""
+    if isinstance(bundle, list):
+        findings = bundle
+        if not findings:
+            raise ValueError("findings array is empty")
+        run_id = str(findings[0].get("exercise_run_id", ""))
+    elif isinstance(bundle, dict):
+        findings = bundle.get("findings", [])
+        run_id = str(bundle.get("exercise_run_id") or (findings[0].get("exercise_run_id") if findings else ""))
+    else:
+        raise ValueError("bundle must be an object or an array of findings")
+    return validate_exercise_run_id(run_id), findings
 
 
 def prioritize_assets(assets: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -80,7 +134,7 @@ def prioritize_assets(assets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(
         assets,
         key=lambda a: (
-            CRITICALITY_RANK[str(a["criticality_tier"]).strip().lower()],
+            tier_rank(a["criticality_tier"]),
             float(a["mtd_minutes"]),
             float(a["rpo_minutes"]),
             -len(a["applicable_standards"]),
@@ -101,7 +155,7 @@ def build_task_priority_brief(assets: list[dict[str, Any]], exercise_run_id: str
     for rank, asset in enumerate(ordered, start=1):
         standards = ", ".join(asset["applicable_standards"]) or "none"
         lines.append(
-            f"{rank}. [{asset['criticality_tier'].upper()}] {asset['asset_id']} "
+            f"{rank}. [{str(asset['criticality_tier']).upper()}] {asset['asset_id']} "
             f"({asset['ip_or_url']}) — MTD: {asset['mtd_minutes']}m, "
             f"RPO: {asset['rpo_minutes']}m, Standards: {standards}"
         )
@@ -174,22 +228,31 @@ def fetch_asset_profiles(
 
 def post_findings(
     base_url: str,
-    bundle: dict[str, Any],
+    bundle: Any,
     timeout: float = 10.0,
     retries: int = 3,
+    token: str | None = None,
 ) -> dict[str, Any]:
-    """Deliver every finding in a CNC 418 JSON bundle to ``POST /api/v1/findings``."""
+    """Deliver each finding to ``POST /api/v1/findings``.
+
+    ``bundle`` may be the early bundle object (``{"findings": [...]}``) or a
+    plain array of finding.v1.json objects, as emitted by ARTEX's ``grc-json``
+    export. ``token`` is the GRC service token sent as ``Authorization: Bearer``;
+    the live GRC platform requires it, the local mock ignores it.
+    """
     url = base_url.rstrip("/") + "/api/v1/findings"
-    run_id = validate_exercise_run_id(str(bundle["exercise_run_id"]))
+    run_id, findings = _normalize_findings(bundle)
     results = []
     counts = {"accepted": 0, "duplicate": 0, "rejected": 0}
 
-    for finding in bundle.get("findings", []):
+    for finding in findings:
         validate_finding_payload(finding)
         headers = {
             "X-Exercise-Run-ID": run_id,
             "Idempotency-Key": str(finding["finding_id"]),
         }
+        if token:
+            headers["Authorization"] = "Bearer " + token
         status, body = _http_json(
             "POST",
             url,
@@ -235,13 +298,16 @@ def main(argv: list[str] | None = None) -> int:
     p_pull.add_argument("--exercise-run-id", default="EX-2026-PURPLELEDGER-001")
     p_pull.add_argument("--out-brief", type=Path, help="Optional path to save priority brief")
 
-    p_push = sub.add_parser("push", help="Post exported CNC 418 findings JSON bundle to GRC")
+    default_token = os.getenv("GRC_RED_TOKEN") or None
+    p_push = sub.add_parser("push", help="Post exported findings (grc-json array or bundle) to GRC")
     p_push.add_argument("--grc-url", required=True, help="Base URL of GRC API")
-    p_push.add_argument("--bundle", type=Path, required=True, help="Path to exported findings.json")
+    p_push.add_argument("--bundle", type=Path, required=True, help="Path to exported findings JSON")
+    p_push.add_argument("--token", default=default_token, help="GRC service token (or env GRC_RED_TOKEN)")
 
     p_sync = sub.add_parser("sync", help="Run full pull + push round-trip against GRC")
     p_sync.add_argument("--grc-url", required=True, help="Base URL of GRC API")
-    p_sync.add_argument("--bundle", type=Path, required=True, help="Path to exported findings.json")
+    p_sync.add_argument("--bundle", type=Path, required=True, help="Path to exported findings JSON")
+    p_sync.add_argument("--token", default=default_token, help="GRC service token (or env GRC_RED_TOKEN)")
 
     args = parser.parse_args(argv)
     if args.command == "pull":
@@ -254,12 +320,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
+    run_id, _ = _normalize_findings(bundle)
     if args.command == "sync":
-        assets = fetch_asset_profiles(args.grc_url, exercise_run_id=bundle["exercise_run_id"])
-        print(build_task_priority_brief(assets, bundle["exercise_run_id"]))
+        assets = fetch_asset_profiles(args.grc_url, exercise_run_id=run_id)
+        print(build_task_priority_brief(assets, run_id))
         print()
 
-    summary = post_findings(args.grc_url, bundle)
+    summary = post_findings(args.grc_url, bundle, token=args.token)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0 if summary["counts"]["rejected"] == 0 else 1
 

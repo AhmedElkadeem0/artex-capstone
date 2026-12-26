@@ -1433,6 +1433,12 @@ export default function FindingsPage() {
                 <label htmlFor="export-format-sarif" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-sarif" value="sarif" /> SARIF 2.1.0 (.sarif — with Chain codeFlows)
                 </label>
+                <label htmlFor="export-format-grc-json" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-grc-json" value="grc-json" /> GRC finding.v1 (.json — verified only, for CNC 419)
+                </label>
+                <label htmlFor="export-format-blue-json" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-blue-json" value="blue-json" /> Blue findings (.json — replayable PoC, for CNC 411)
+                </label>
               </RadioGroup>
             </div>
           </div>

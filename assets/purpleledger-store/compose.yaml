@@ -1,6 +1,8 @@
 name: purpleledger-store
 x-restrictions: &restrictions
-  platform: linux/arm64
+  # Overridable so the lab runs natively on amd64 hosts; defaults to arm64.
+  # capstone/stack.sh sets LAB_PLATFORM from `uname -m`.
+  platform: ${LAB_PLATFORM:-linux/arm64}
   user: "10001:10001"
   read_only: true
   tmpfs:

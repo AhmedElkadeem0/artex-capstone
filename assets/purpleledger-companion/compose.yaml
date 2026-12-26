@@ -5,7 +5,7 @@ services:
     build:
       context: .
       network: none
-    platform: linux/arm64
+    platform: ${LAB_PLATFORM:-linux/arm64}
     pull_policy: never
     network_mode: none
     read_only: true

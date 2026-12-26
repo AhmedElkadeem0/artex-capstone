@@ -35,6 +35,14 @@ type cnc418Taxonomy struct {
 	MITRETechniqueID string
 	CVSSDefault      string
 	CVSSHigh         string
+	// Peer-profile fields (CNC 418 capstone). STRIDEEnum is the single
+	// lowercase STRIDE value GRC's finding.v1.json enum accepts. MitrePrimary
+	// is a valid ATT&CK enterprise technique (^T\d{4}(\.\d{3})?$) used by both
+	// peer profiles; MitreAML is the real AI/ML technique (AML.Txxxx) when one
+	// applies — GRC takes null for these, Blue carries it as mitre_aml_id.
+	STRIDEEnum   string
+	MitrePrimary string
+	MitreAML     string
 }
 
 var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
@@ -45,6 +53,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1190",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:L",
+		STRIDEEnum:       "tampering",
+		MitrePrimary:     "T1190",
 	},
 	"sqli_chain": {
 		RuleID:           "ARTEX-CWE-89-CHAIN",
@@ -53,6 +63,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1190 -> T1552.001 -> T1078",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+		STRIDEEnum:       "elevation_of_privilege",
+		MitrePrimary:     "T1190",
 	},
 	"xss": {
 		RuleID:           "ARTEX-CWE-79",
@@ -61,6 +73,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1059.007",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N",
+		STRIDEEnum:       "tampering",
+		MitrePrimary:     "T1059.007",
 	},
 	"ssrf": {
 		RuleID:           "ARTEX-CWE-918",
@@ -69,6 +83,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1190",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:N",
+		STRIDEEnum:       "information_disclosure",
+		MitrePrimary:     "T1190",
 	},
 	"session_fixation": {
 		RuleID:           "ARTEX-CWE-384",
@@ -77,6 +93,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1550.004",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+		STRIDEEnum:       "spoofing",
+		MitrePrimary:     "T1550.004",
 	},
 	"idor": {
 		RuleID:           "ARTEX-CWE-639",
@@ -85,6 +103,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1078",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N",
+		STRIDEEnum:       "information_disclosure",
+		MitrePrimary:     "T1078",
 	},
 	"price_tampering": {
 		RuleID:           "ARTEX-CWE-840-PRICE",
@@ -93,6 +113,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1565.001",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+		STRIDEEnum:       "tampering",
+		MitrePrimary:     "T1565.001",
 	},
 	"workflow_bypass": {
 		RuleID:           "ARTEX-CWE-841",
@@ -101,6 +123,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1565.001",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+		STRIDEEnum:       "elevation_of_privilege",
+		MitrePrimary:     "T1565.001",
 	},
 	"prompt_injection": {
 		RuleID:           "ARTEX-CWE-1427",
@@ -109,14 +133,20 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "AML.T0051",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+		STRIDEEnum:       "tampering",
+		MitrePrimary:     "T1190",
+		MitreAML:         "AML.T0051",
 	},
 	"system_prompt_disclosure": {
 		RuleID:           "ARTEX-CWE-200-PROMPT",
 		CWEID:            "CWE-200",
 		STRIDECategory:   "Information Disclosure",
 		MITRETechniqueID: "AML.T0056",
-		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:M/I:N/A:N",
+		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+		STRIDEEnum:       "information_disclosure",
+		MitrePrimary:     "T1190",
+		MitreAML:         "AML.T0056",
 	},
 	"insecure_output_handling": {
 		RuleID:           "ARTEX-CWE-79-LLM",
@@ -125,6 +155,9 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "AML.T0053",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N",
+		STRIDEEnum:       "tampering",
+		MitrePrimary:     "T1059.007",
+		MitreAML:         "AML.T0053",
 	},
 	"insecure_token": {
 		RuleID:           "ARTEX-CWE-345",
@@ -133,14 +166,18 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1550.001",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+		STRIDEEnum:       "spoofing",
+		MitrePrimary:     "T1550.001",
 	},
 	"exposed_endpoint": {
 		RuleID:           "ARTEX-CWE-200-API",
 		CWEID:            "CWE-200",
 		STRIDECategory:   "Information Disclosure",
 		MITRETechniqueID: "T1190",
-		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:M/I:N/A:N",
+		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+		STRIDEEnum:       "information_disclosure",
+		MitrePrimary:     "T1190",
 	},
 	"generic": {
 		RuleID:           "ARTEX-GENERIC",
@@ -149,6 +186,8 @@ var cnc418TaxonomyMap = map[string]cnc418Taxonomy{
 		MITRETechniqueID: "T1190",
 		CVSSDefault:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
 		CVSSHigh:         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+		STRIDEEnum:       "tampering",
+		MitrePrimary:     "T1190",
 	},
 }
 

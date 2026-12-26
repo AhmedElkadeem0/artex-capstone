@@ -75,6 +75,12 @@ func main() {
 		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+	// CNC 418 hard-coded lab allowlist. When on, every egress decision is
+	// intersected with the compiled-in lab set (sandbox/labscope.go); no task
+	// scope or setting can widen it.
+	if sandbox.LabLockdownEnabled() {
+		log.Printf("[egress-proxy] task=%s LAB LOCKDOWN ON: egress restricted to hard-coded allowlist %v", taskID, sandbox.LabAllowedPrefixes())
+	}
 	exerciseRunID := strings.TrimSpace(os.Getenv(sandbox.EnvExerciseRunID))
 	if exerciseRunID != "" {
 		if !sandbox.ValidExerciseRunID(exerciseRunID) {
