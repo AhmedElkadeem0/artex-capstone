@@ -66,19 +66,38 @@ require_images() {
   fi
 }
 
+# The per-task egress proxy and worker run as a non-root uid (WORKER_UID) inside
+# the container and must write the TLS-capture CA and task artifacts to these
+# bind-mounted dirs (docker-compose.desktop-sync.yml). Without write access the
+# runner fails with "write capture CA: ... mkdir ... permission denied" and the
+# task is paused.
+WORKER_UID="${WORKER_UID:-10001}"
+
 ensure_data_dirs() {
-  # The per-task egress proxy and worker run as a non-root uid (10001) inside the
-  # container and must write the TLS-capture CA and task artifacts to these
-  # bind-mounted dirs (docker-compose.desktop-sync.yml). Create them world-
-  # writable so that container uid can write regardless of which host user owns
-  # the checkout; otherwise the runner fails with "write capture CA: ... mkdir ...
-  # permission denied" and the task is paused. Best-effort chmod: a dir left
-  # root-owned by an earlier run may need a manual chmod/sudo.
+  # Pre-create the bind-mount sources so Docker does not create data/tasks as
+  # root:root on first start. Ownership is fixed to the worker uid after the
+  # containers are up (fix_capture_dir_ownership) rather than via a world-writable
+  # chmod 0777 on the host.
   mkdir -p "$ARTEX_DIR/data/egress-audit" "$ARTEX_DIR/data/tasks"
-  if ! chmod 0777 "$ARTEX_DIR/data/egress-audit" "$ARTEX_DIR/data/tasks" 2>/dev/null; then
-    echo "[!] Could not chmod data/egress-audit or data/tasks (may be owned by another user)."
-    echo "    If the runner reports a capture-CA permission error, run:"
-    echo "    sudo chmod 0777 '$ARTEX_DIR/data/egress-audit' '$ARTEX_DIR/data/tasks'"
+}
+
+fix_capture_dir_ownership() {
+  # Own the capture/task bind dirs as the worker uid (mode 0775, NOT world-
+  # writable) by chown-ing through the already-root artex container, which mounts
+  # them. This avoids both a host 'sudo chown' and the chmod 0777 smell: the dirs
+  # end up owned by exactly the uid that must write them. Best-effort.
+  local artex; artex="$(artex_compose ps -q artex 2>/dev/null)"
+  if [ -z "$artex" ]; then
+    echo "[!] artex container not found; skipped capture-dir ownership fix."
+    return
+  fi
+  if docker exec -u 0 "$artex" sh -c \
+      "chown -R ${WORKER_UID}:${WORKER_UID} /app/data/egress-audit /app/data/tasks && chmod 0775 /app/data/egress-audit /app/data/tasks" >/dev/null 2>&1; then
+    echo "[=] Capture/task dirs owned by uid ${WORKER_UID} (mode 0775)"
+  else
+    echo "[!] Could not set capture-dir ownership. If the runner reports a"
+    echo "    capture-CA permission error, run:"
+    echo "    docker exec -u 0 ${artex} chown -R ${WORKER_UID}:${WORKER_UID} /app/data/egress-audit /app/data/tasks"
   fi
 }
 
@@ -190,15 +209,17 @@ doctor() {
     bad "ARTEX_EXTRA_EGRESS_NETS empty — per-task egress proxy cannot reach lab targets (resolve_failed)"
   fi
 
-  echo "[*] Capture/task bind dirs (per-task proxy+worker run as uid 10001)"
+  echo "[*] Capture/task bind dirs (per-task proxy+worker run as uid $WORKER_UID)"
   for d in data/egress-audit data/tasks; do
     local p="$ARTEX_DIR/$d"
     if [ ! -d "$p" ]; then
       warn "$d missing (created on '$0 up')"
+    elif [ "$(stat -c '%u' "$p" 2>/dev/null)" = "$WORKER_UID" ]; then
+      pass "$d owned by uid $WORKER_UID (writable, not world-writable)"
     elif find "$p" -maxdepth 0 -perm -o=w >/dev/null 2>&1; then
-      pass "$d writable by the container uid"
+      warn "$d world-writable — works, but prefer ownership by uid $WORKER_UID ('$0 up' fixes it)"
     else
-      bad "$d not writable by other — uid 10001 cannot write (chmod 0777 $p)"
+      bad "$d not writable by uid $WORKER_UID (run '$0 up', or chown it to $WORKER_UID)"
     fi
   done
 
@@ -334,6 +355,7 @@ case "$ACTION" in
     echo "[+] Egress proxy extra nets: $ARTEX_EXTRA_EGRESS_NETS"
     echo "[+] Starting ARTEX stack..."
     artex_compose up -d --no-build
+    fix_capture_dir_ownership
 
     echo "[+] Starting Store target (Domains 1 & 2, vulnerable + fixtures only)..."
     store_compose up -d --no-build --wait --wait-timeout 60 catalog-fixture internal-fixture store-vulnerable
