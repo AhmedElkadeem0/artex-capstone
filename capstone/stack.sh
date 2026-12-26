@@ -3,7 +3,7 @@ set -euo pipefail
 
 # One-command launcher for the CNC 418 PurpleLedger + ARTEX evaluation stack.
 # Usage:
-#   ./capstone/stack.sh build    # Build the 3 lab-target images for this host's arch
+#   ./capstone/stack.sh build    # Build ARTEX (core/runner/worker/egress-proxy) + the 3 lab-target images for this host's arch
 #   ./capstone/stack.sh up       # Start network, ARTEX, and all 3 lab targets (default)
 #   ./capstone/stack.sh status   # Show running containers and purpleledger-target IPs
 #   ./capstone/stack.sh down     # Stop all lab targets and ARTEX (keeps volumes/data)
@@ -34,12 +34,35 @@ if [ -z "${LAB_PLATFORM:-}" ]; then
 fi
 export LAB_PLATFORM
 
+# The per-task egress proxy must join the lab target network to resolve and reach
+# the lab hosts (store-vulnerable, ai-lab, ...). Without this the proxy sits only
+# on ARTEX's own nets and every target request fails DNS (resolve_failed), so the
+# agent can never touch the lab. Default it to the lab net; override by exporting
+# ARTEX_EXTRA_EGRESS_NETS before calling.
+export ARTEX_EXTRA_EGRESS_NETS="${ARTEX_EXTRA_EGRESS_NETS:-$TARGET_NET}"
+
 ACTION="${1:-up}"
 
 require_docker() {
   if ! docker info >/dev/null 2>&1; then
     echo "ERROR: Docker is not running. Start Docker Desktop first." >&2
     exit 1
+  fi
+}
+
+ensure_data_dirs() {
+  # The per-task egress proxy and worker run as a non-root uid (10001) inside the
+  # container and must write the TLS-capture CA and task artifacts to these
+  # bind-mounted dirs (docker-compose.desktop-sync.yml). Create them world-
+  # writable so that container uid can write regardless of which host user owns
+  # the checkout; otherwise the runner fails with "write capture CA: ... mkdir ...
+  # permission denied" and the task is paused. Best-effort chmod: a dir left
+  # root-owned by an earlier run may need a manual chmod/sudo.
+  mkdir -p "$ARTEX_DIR/data/egress-audit" "$ARTEX_DIR/data/tasks"
+  if ! chmod 0777 "$ARTEX_DIR/data/egress-audit" "$ARTEX_DIR/data/tasks" 2>/dev/null; then
+    echo "[!] Could not chmod data/egress-audit or data/tasks (may be owned by another user)."
+    echo "    If the runner reports a capture-CA permission error, run:"
+    echo "    sudo chmod 0777 '$ARTEX_DIR/data/egress-audit' '$ARTEX_DIR/data/tasks'"
   fi
 }
 
@@ -87,18 +110,29 @@ oob_compose() {
 
 # SSRF/XXE out-of-band sink URL the agent uses as its verification destination.
 OOB_SSRF_URL="http://oob-sink:9000/cb/ssrf"
-PG_CONTAINER="${PG_CONTAINER:-artex-postgres-1}"
+
+# pg_container resolves the Postgres container from the ARTEX compose project,
+# so the name tracks the project (e.g. artex-capstone-postgres-1) instead of a
+# hard-coded guess. Override by exporting PG_CONTAINER.
+pg_container() {
+  if [ -n "${PG_CONTAINER:-}" ]; then
+    echo "$PG_CONTAINER"
+    return
+  fi
+  artex_compose ps -q postgres 2>/dev/null
+}
 
 seed_ssrf_url() {
   # ARTEX reads ssrf_verification_url at agent-run start; seed it so SSRF/XXE
   # findings can be proven by a callback to the sink. Best-effort.
-  if docker exec "$PG_CONTAINER" psql -U artex -d artex -v ON_ERROR_STOP=1 -c \
+  local pg; pg="$(pg_container)"
+  if [ -n "$pg" ] && docker exec "$pg" psql -U artex -d artex -v ON_ERROR_STOP=1 -c \
       "INSERT INTO settings(key,value) VALUES ('ssrf_verification_url','$OOB_SSRF_URL') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value" >/dev/null 2>&1; then
     echo "[=] Seeded ssrf_verification_url = $OOB_SSRF_URL"
   else
     echo "[!] Could not seed ssrf_verification_url automatically."
     echo "    Set it in Settings -> SSRF verification, or run:"
-    echo "    docker exec $PG_CONTAINER psql -U artex -d artex -c \\"
+    echo "    docker exec ${pg:-<postgres-container>} psql -U artex -d artex -c \\"
     echo "      \"INSERT INTO settings(key,value) VALUES ('ssrf_verification_url','$OOB_SSRF_URL') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value\""
   fi
 }
@@ -140,6 +174,13 @@ print_status() {
 case "$ACTION" in
   build)
     require_docker
+    echo "[+] Building ARTEX images (core, runner, worker, egress-proxy)..."
+    # artex / artex-runner back the server + runner; artex-worker and
+    # artex-egress-proxy are build-only profile services the runner spawns per
+    # task. `up` runs --no-build, so all four must exist first or tasks fail with
+    # "No such image: artex-worker:local / artex-egress-proxy:local".
+    artex_compose build artex artex-runner
+    artex_compose --profile build-only build artex-worker artex-egress-proxy
     echo "[+] Building lab-target images for $LAB_PLATFORM ..."
     echo "[+]   Store target (Domains 1 & 2)..."
     store_compose build store-vulnerable catalog-fixture internal-fixture
@@ -152,8 +193,10 @@ case "$ACTION" in
   up)
     require_docker
     ensure_network
+    ensure_data_dirs
 
     echo "[+] Target image platform: $LAB_PLATFORM"
+    echo "[+] Egress proxy extra nets: $ARTEX_EXTRA_EGRESS_NETS"
     echo "[+] Starting ARTEX stack..."
     artex_compose up -d --no-build
 

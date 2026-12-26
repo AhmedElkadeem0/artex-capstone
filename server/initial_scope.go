@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func isDisallowedGoalHost(host string) bool {
@@ -242,5 +243,49 @@ func (s *Server) seedInitialOperatorScope(t *Task, goal string, hasCompanyScope 
 	}
 	if seeded {
 		log.Printf("[seed] task %s: initial operator scope seeded (%s=%s)", t.ID, kind, value)
+	}
+}
+
+// seedLabLockdownScope auto-approves the designated lab target subnets as task
+// scope when ARTEX_LAB_LOCKDOWN is on, so an operator-created lab task reaches
+// the private lab targets (e.g. the PurpleLedger store on 172.27.0.0/16) without
+// a manual CIDR scope add. The baseline anti-SSRF egress guard blocks private
+// IPs unless they are in task scope, and the lab lockdown clamp only narrows
+// scope — so without this seed every lab scan is denied at fingerprint time.
+// Loopback/unspecified allowlist entries are skipped: they are not routable
+// targets and the egress policy hard-denies them regardless. Additive (it does
+// not gate on existing scope) and idempotent.
+func (s *Server) seedLabLockdownScope(t *Task) {
+	if s == nil || s.m == nil || t == nil || !sandbox.LabLockdownEnabled() {
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		return
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return
+	}
+	var cidrs []string
+	for _, pfx := range sandbox.LabAllowedPrefixes() {
+		addr := pfx.Addr()
+		if addr.IsLoopback() || addr.IsUnspecified() ||
+			addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+			continue
+		}
+		cidrs = append(cidrs, pfx.String())
+	}
+	if len(cidrs) == 0 {
+		return
+	}
+	n, err := as.SeedLabLockdownScope(taskID, cidrs,
+		"lab lockdown: designated lab target subnet (ARTEX_LAB_LOCKDOWN)")
+	if err != nil {
+		log.Printf("[seed] task %s: lab lockdown scope skipped: %v", t.ID, err)
+		return
+	}
+	if n > 0 {
+		log.Printf("[seed] task %s: lab lockdown scope seeded (%d cidr: %s)", t.ID, n, strings.Join(cidrs, ","))
 	}
 }

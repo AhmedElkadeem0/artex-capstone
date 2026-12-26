@@ -138,3 +138,67 @@ func (s *AssetStore) SeedInitialGoalOperatorScope(taskID int64, kind, value, tar
 	}
 	return true, nil
 }
+
+// SeedLabLockdownScope grants approved "cidr" scope rows for the designated lab
+// target subnets (e.g. 172.27.0.0/16) so that, under ARTEX_LAB_LOCKDOWN, an
+// operator-created task can reach the private lab targets without a manual CIDR
+// scope add. The baseline anti-SSRF egress guard blocks private/non-public IPs
+// unless they are in task scope (sandbox/policy.go), and the lab lockdown clamp
+// only narrows scope — it never grants it — so lab targets, which are private by
+// design, would otherwise be denied at fingerprint time.
+//
+// Additive and idempotent: it upserts and, unlike SeedInitialGoalOperatorScope,
+// does not no-op when the task already has manual scope — the lab subnet grant
+// complements the goal's host/domain grant. Callers must pass only the
+// designated lab target CIDRs (loopback/unspecified entries of the allowlist are
+// the caller's to filter; the egress policy hard-denies them regardless).
+func (s *AssetStore) SeedLabLockdownScope(taskID int64, cidrs []string, reason string) (int, error) {
+	if s == nil || taskID <= 0 || len(cidrs) == 0 {
+		return 0, nil
+	}
+	run := func(scoped *AssetStore) (int, error) {
+		n := 0
+		for _, c := range cidrs {
+			c = strings.TrimSpace(c)
+			if c == "" {
+				continue
+			}
+			if _, err := scoped.addScopeInternal(taskID, "cidr", c, reason, "manual", true, false); err != nil {
+				return n, err
+			}
+			n++
+		}
+		return n, nil
+	}
+	if s.tx != nil {
+		if err := lockTaskRowForScopeWrite(s.tx, taskID); err != nil {
+			return 0, err
+		}
+		if err := lockTaskScopeDecisions(context.Background(), s.tx, taskID); err != nil {
+			return 0, err
+		}
+		return run(s)
+	}
+	if s.db == nil {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskRowForScopeWrite(tx, taskID); err != nil {
+		return 0, err
+	}
+	if err := lockTaskScopeDecisions(context.Background(), tx, taskID); err != nil {
+		return 0, err
+	}
+	n, err := run(&AssetStore{db: s.db, company: s.company, tx: tx})
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
