@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -204,7 +205,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		DenyRules:    info.DenyRules,
 		Capture:      capCfg,
 	}
-	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
+	resp, err := ex.execWithUnavailableRetry(ctx, info.TaskID, req)
 	if err == nil {
 		recordSandboxProxy(info.TaskID, resp.ProxyHosts...)
 	}
@@ -214,6 +215,50 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
+}
+
+// sandboxExecRetryAttempts is the default number of tries (including the first)
+// for an exec that fails with a transient "runner/docker unavailable" error.
+// Override with ARTEX_SANDBOX_RETRY_ATTEMPTS. sandboxExecRetryBaseDelay is the
+// per-attempt backoff unit (delay = attempt * base).
+const (
+	sandboxExecRetryAttempts  = 3
+	sandboxExecRetryBaseDelay = 2 * time.Second
+)
+
+// execWithUnavailableRetry runs the exec and retries a transient
+// "runner/docker unavailable" error a few times with linear backoff before
+// giving up. Such an error is raised while the runner is *ensuring* the per-task
+// sandbox (creating the egress proxy / worker, writing the capture CA) — the
+// command itself never ran, so retrying is safe and lets a briefly-unhealthy or
+// still-warming-up runner recover on its own instead of the task being paused
+// for an operator to resume by hand. A command that actually executed and failed
+// returns a normal ExecResponse (non-zero exit), not an unavailable error, so it
+// is never retried here. Cancellation/deadline (ctx.Err) is never retried.
+func (ex *SandboxExecutor) execWithUnavailableRetry(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	attempts := sandboxExecRetryAttempts
+	if v := strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_RETRY_ATTEMPTS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			attempts = n
+		}
+	}
+	var (
+		resp sandbox.ExecResponse
+		err  error
+	)
+	for attempt := 1; ; attempt++ {
+		resp, err = ex.Runner.Exec(ctx, taskID, req)
+		if err == nil || ctx.Err() != nil || !sandbox.IsUnavailable(err) || attempt >= attempts {
+			return resp, err
+		}
+		delay := time.Duration(attempt) * sandboxExecRetryBaseDelay
+		log.Printf("[sandbox] task %s: runner unavailable (attempt %d/%d: %v); retrying in %s before pausing", taskID, attempt, attempts, err, delay)
+		select {
+		case <-ctx.Done():
+			return resp, err
+		case <-time.After(delay):
+		}
+	}
 }
 
 // sandboxCapture is the capture state of an exec request: nil while capture is

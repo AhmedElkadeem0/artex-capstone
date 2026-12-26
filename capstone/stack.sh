@@ -5,6 +5,7 @@ set -euo pipefail
 # Usage:
 #   ./capstone/stack.sh build    # Build ARTEX (core/runner/worker/egress-proxy) + the 3 lab-target images for this host's arch
 #   ./capstone/stack.sh up       # Start network, ARTEX, and all 3 lab targets (default)
+#   ./capstone/stack.sh doctor   # Preflight: check images, network, dirs, env, lockdown, LLM, OOB
 #   ./capstone/stack.sh status   # Show running containers and purpleledger-target IPs
 #   ./capstone/stack.sh down     # Stop all lab targets and ARTEX (keeps volumes/data)
 #
@@ -46,6 +47,21 @@ ACTION="${1:-up}"
 require_docker() {
   if ! docker info >/dev/null 2>&1; then
     echo "ERROR: Docker is not running. Start Docker Desktop first." >&2
+    exit 1
+  fi
+}
+
+# require_images fails fast (before any container starts) when a build-only image
+# is missing, so 'up' does not silently start and then fail minutes later when the
+# runner tries to spawn a worker/egress-proxy ("No such image: ...:local").
+require_images() {
+  local missing=""
+  for img in $REQUIRED_IMAGES; do
+    docker image inspect "$img" >/dev/null 2>&1 || missing="$missing $img"
+  done
+  if [ -n "$missing" ]; then
+    echo "ERROR: missing image(s):$missing" >&2
+    echo "       Run '$0 build' first (it builds core, runner, worker and egress-proxy)." >&2
     exit 1
   fi
 }
@@ -137,6 +153,124 @@ seed_ssrf_url() {
   fi
 }
 
+# doctor runs a preflight of everything that must hold for a lab scan to work,
+# so the whole-stack misconfigurations we hit one-at-a-time (missing build-only
+# images, proxy not on the lab net, unwritable capture dirs, lockdown off, LLM
+# not configured, OOB sink unreachable) surface up front in one report instead
+# of failing minutes into a task. Static checks always run; runtime checks run
+# only when ARTEX is up. Exit non-zero if any check FAILs.
+REQUIRED_IMAGES="artex:local artex-runner:local artex-worker:local artex-egress-proxy:local"
+doctor() {
+  local fails=0 warns=0
+  pass() { printf "  [PASS] %s\n" "$1"; }
+  warn() { printf "  [WARN] %s\n" "$1"; warns=$((warns + 1)); }
+  bad()  { printf "  [FAIL] %s\n" "$1"; fails=$((fails + 1)); }
+
+  echo "=== ARTEX capstone preflight (doctor) ==="
+
+  if docker info >/dev/null 2>&1; then pass "Docker is running"; else
+    bad "Docker is not running"; echo "[x] doctor: cannot continue"; return 1
+  fi
+
+  echo "[*] Images (up runs --no-build; these must already exist)"
+  for img in $REQUIRED_IMAGES; do
+    if docker image inspect "$img" >/dev/null 2>&1; then pass "image $img"; else
+      bad "image $img missing — run '$0 build'"; fi
+  done
+
+  echo "[*] Network"
+  if docker network inspect "$TARGET_NET" >/dev/null 2>&1; then
+    pass "network $TARGET_NET exists"
+  else warn "network $TARGET_NET missing (created automatically on '$0 up')"; fi
+
+  echo "[*] Egress + lockdown config"
+  if [ -n "${ARTEX_EXTRA_EGRESS_NETS:-}" ]; then
+    pass "ARTEX_EXTRA_EGRESS_NETS=$ARTEX_EXTRA_EGRESS_NETS (per-task proxy joins the lab net)"
+  else
+    bad "ARTEX_EXTRA_EGRESS_NETS empty — per-task egress proxy cannot reach lab targets (resolve_failed)"
+  fi
+
+  echo "[*] Capture/task bind dirs (per-task proxy+worker run as uid 10001)"
+  for d in data/egress-audit data/tasks; do
+    local p="$ARTEX_DIR/$d"
+    if [ ! -d "$p" ]; then
+      warn "$d missing (created on '$0 up')"
+    elif find "$p" -maxdepth 0 -perm -o=w >/dev/null 2>&1; then
+      pass "$d writable by the container uid"
+    else
+      bad "$d not writable by other — uid 10001 cannot write (chmod 0777 $p)"
+    fi
+  done
+
+  echo "[*] .env"
+  if [ -f "$ARTEX_DIR/.env" ]; then
+    pass ".env present"
+    local k
+    for k in POSTGRES_PASSWORD ARTEX_RUNNER_TOKEN; do
+      if grep -qE "^${k}=.+" "$ARTEX_DIR/.env"; then pass "$k set"; else
+        bad "$k missing/empty in .env (required for compose)"; fi
+    done
+    if grep -qE "^ARTEX_LAB_LOCKDOWN=1" "$ARTEX_DIR/.env"; then
+      pass "ARTEX_LAB_LOCKDOWN=1 (hard allowlist on)"
+    else
+      warn "ARTEX_LAB_LOCKDOWN not set to 1 — lab lockdown OFF (no hard allowlist, no auto scope seed)"
+    fi
+  else
+    bad ".env missing — copy .env.example and set POSTGRES_PASSWORD / ARTEX_RUNNER_TOKEN"
+  fi
+
+  local artex pg
+  artex="$(artex_compose ps -q artex 2>/dev/null)"
+  if [ -z "$artex" ]; then
+    warn "ARTEX not running — skipped runtime checks (LLM/lockdown/OOB). Run '$0 up' then '$0 doctor'."
+  else
+    echo "[*] Runtime (ARTEX is up)"
+    # Lockdown actually enforced inside the containers
+    local srv run
+    srv="$(docker exec "$artex" printenv ARTEX_LAB_LOCKDOWN 2>/dev/null | tr -d '[:space:]')"
+    run="$(docker exec "$(artex_compose ps -q artex-runner 2>/dev/null)" printenv ARTEX_LAB_LOCKDOWN 2>/dev/null | tr -d '[:space:]')"
+    if [ "$srv" = "1" ] && [ "$run" = "1" ]; then pass "ARTEX_LAB_LOCKDOWN=1 live in server + runner"; else
+      warn "ARTEX_LAB_LOCKDOWN live values server='$srv' runner='$run' (want 1/1)"; fi
+    # Default LLM profile configured
+    pg="$(pg_container)"
+    if [ -n "$pg" ]; then
+      local prof
+      prof="$(docker exec "$pg" psql -U artex -d artex -tAc "SELECT format||' / '||model FROM llm_profiles WHERE is_default LIMIT 1" 2>/dev/null | tr -d '\r')"
+      if [ -n "$prof" ]; then pass "default LLM profile: $prof"; else
+        bad "no default LLM profile — add one in the UI (AI & Tools -> LLM) or scans cannot plan"; fi
+      local ssrf
+      ssrf="$(docker exec "$pg" psql -U artex -d artex -tAc "SELECT value FROM settings WHERE key='ssrf_verification_url'" 2>/dev/null | tr -d '[:space:]')"
+      if [ -n "$ssrf" ]; then pass "ssrf_verification_url=$ssrf"; else
+        warn "ssrf_verification_url not seeded (OOB SSRF/XXE proofs use it; run '$0 up' to seed)"; fi
+    else
+      warn "Postgres container not found — skipped LLM/settings checks"
+    fi
+    # OOB sink reachable FROM a target (the store makes the SSRF callback, not ARTEX)
+    local store
+    store="$(store_compose ps -q store-vulnerable 2>/dev/null)"
+    if [ -n "$store" ]; then
+      if docker exec "$store" python3 -c "import socket;s=socket.socket();s.settimeout(3);s.connect(('oob-sink',9000))" >/dev/null 2>&1; then
+        pass "store -> oob-sink:9000 reachable (OOB proof path open)"
+      else
+        warn "store cannot reach oob-sink:9000 (OOB SSRF/XXE proofs would fail; in-band proofs still work)"
+      fi
+    else
+      warn "store target not running — skipped OOB reachability check"
+    fi
+  fi
+
+  echo
+  if [ "$fails" -gt 0 ]; then
+    echo "[x] doctor: $fails failure(s), $warns warning(s) — fix FAILs before '$0 up'"
+    return 1
+  elif [ "$warns" -gt 0 ]; then
+    echo "[!] doctor: 0 failures, $warns warning(s)"
+    return 0
+  fi
+  echo "[=] doctor: all checks passed"
+  return 0
+}
+
 print_status() {
   echo
   echo "=== ARTEX UI ==="
@@ -192,6 +326,7 @@ case "$ACTION" in
     ;;
   up)
     require_docker
+    require_images
     ensure_network
     ensure_data_dirs
 
@@ -220,6 +355,9 @@ case "$ACTION" in
     require_docker
     print_status
     ;;
+  doctor)
+    doctor
+    ;;
   down)
     require_docker
     echo "[+] Stopping OOB sink, Mobile Lab, AI Lab, Store target, and ARTEX..."
@@ -231,7 +369,7 @@ case "$ACTION" in
     echo "[=] All stopped (data volumes preserved)."
     ;;
   *)
-    echo "Usage: $0 {build|up|status|down}" >&2
+    echo "Usage: $0 {build|up|doctor|status|down}" >&2
     exit 2
     ;;
 esac
