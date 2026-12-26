@@ -221,10 +221,11 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 // for an exec that fails with a transient "runner/docker unavailable" error.
 // Override with ARTEX_SANDBOX_RETRY_ATTEMPTS. sandboxExecRetryBaseDelay is the
 // per-attempt backoff unit (delay = attempt * base).
-const (
-	sandboxExecRetryAttempts  = 3
-	sandboxExecRetryBaseDelay = 2 * time.Second
-)
+const sandboxExecRetryAttempts = 3
+
+// sandboxExecRetryBaseDelay is the per-attempt backoff unit (delay = attempt *
+// base). A var, not a const, so tests can shrink it; production keeps 2s.
+var sandboxExecRetryBaseDelay = 2 * time.Second
 
 // execWithUnavailableRetry runs the exec and retries a transient
 // "runner/docker unavailable" error a few times with linear backoff before
